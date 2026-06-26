@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>go-redis-man-web</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: { extend: { colors: { brand: { 50: '#eff6ff', 500: '#3b82f6', 600: '#2563eb', 700: '#1d4ed8' } } } }
+    }
+  </script>
+  <link rel="icon" href="data:,">
+  <style>
+    [x-cloak] { display: none !important; }
+    .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 h-screen overflow-hidden">
+  <div id="app" x-data="app()" x-init="init()" x-cloak class="h-full flex flex-col">
+
+    <!-- 顶部栏 -->
+    <header class="bg-white border-b border-slate-200 px-4 h-12 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2">
+        <span class="text-brand-600 font-bold text-lg"> RedisMan</span>
+        <span class="text-xs text-slate-400" x-text="active ? active.name + ' @ ' + active.addr : '未连接'"></span>
+        <span x-show="active" class="ml-2 text-xs bg-slate-100 rounded px-2 py-0.5">DB
+          <select x-model.number="currentDB" @change="switchDB()"
+                  class="bg-transparent font-medium focus:outline-none">
+            <template x-for="i in 16" :key="i-1"><option :value="i-1" x-text="i-1"></option></template>
+          </select>
+        </span>
+      </div>
+      <div class="flex items-center gap-1">
+        <template x-for="t in tabs" :key="t.id">
+          <button @click="tab = t.id; t.on()" :class="tab===t.id ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                  class="px-3 py-1.5 text-sm rounded-md transition" x-text="t.label"></button>
+        </template>
+      </div>
+    </header>
+
+    <div class="flex-1 flex overflow-hidden">
+      <!-- 左侧栏:连接管理 -->
+      <aside class="w-64 bg-white border-r border-slate-200 flex flex-col shrink-0">
+        <div class="p-2 border-b border-slate-200 flex items-center justify-between">
+          <span class="text-xs font-semibold text-slate-500">连接</span>
+          <button @click="openConnModal()" class="text-brand-600 text-sm hover:bg-brand-50 rounded px-2 py-0.5">+ 新建</button>
+        </div>
+        <div class="flex-1 overflow-y-auto scroll-thin">
+          <template x-if="connections.length === 0">
+            <p class="text-xs text-slate-400 p-3">暂无连接,点击「新建」添加。</p>
+          </template>
+          <template x-for="conn in connections" :key="conn.id">
+            <div :class="active && active.id===conn.id ? 'bg-brand-50 border-l-2 border-brand-500' : 'border-l-2 border-transparent hover:bg-slate-50'"
+                 class="px-3 py-2 cursor-pointer group" @click="activate(conn)">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-medium truncate" x-text="conn.name"></span>
+                <span class="flex gap-1 opacity-0 group-hover:opacity-100 transition">
+                  <button @click.stop="openConnModal(conn)" title="编辑" class="text-slate-400 hover:text-brand-600">✎</button>
+                  <button @click.stop="delConn(conn)" title="删除" class="text-slate-400 hover:text-red-500">✕</button>
+                </span>
+              </div>
+              <div class="text-xs text-slate-400 truncate" x-text="conn.addr + (conn.db ? ' [db'+conn.db+']' : '')"></div>
+            </div>
+          </template>
+        </div>
+        <div class="p-2 border-t border-slate-200 text-xs text-slate-400">本地工具 · 无鉴权</div>
+      </aside>
+
+      <!-- 主内容区 -->
+      <main class="flex-1 overflow-hidden p-4">
+
+        <!-- Dashboard -->
+        <div x-show="tab==='dashboard'" class="h-full overflow-y-auto scroll-thin">
+          <template x-if="!active">
+            <div class="text-center text-slate-400 mt-20">请先在左侧选择并连接一个 Redis。</div>
+          </template>
+          <template x-if="active">
+            <div>
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-lg font-semibold">仪表盘</h2>
+                <button @click="loadStats()" class="text-sm bg-slate-200 hover:bg-slate-300 rounded px-3 py-1">刷新</button>
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                <template x-for="card in statCards" :key="card.label">
+                  <div class="bg-white rounded-lg border border-slate-200 p-4">
+                    <div class="text-xs text-slate-400" x-text="card.label"></div>
+                    <div class="text-2xl font-bold mt-1" x-text="card.value ?? '—'"></div>
+                    <div class="text-xs text-slate-400 mt-1" x-text="card.sub ?? ''"></div>
+                  </div>
+                </template>
+              </div>
+              <div class="bg-white rounded-lg border border-slate-200">
+                <div class="px-4 py-2 border-b border-slate-200 font-semibold text-sm">INFO 摘要</div>
+                <div class="p-4 grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-1 text-sm">
+                  <template x-for="sec in infoSummary" :key="sec.k">
+                    <div class="flex justify-between border-b border-slate-100 py-1">
+                      <span class="text-slate-500" x-text="sec.k"></span>
+                      <span class="font-mono text-slate-700" x-text="sec.v ?? '—'"></span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Keys -->
+        <div x-show="tab==='keys'" class="h-full flex flex-col">
+          <template x-if="!active"><div class="text-slate-400 m-auto">请先连接 Redis。</div></template>
+          <template x-if="active">
+            <div class="flex-1 flex gap-3 overflow-hidden">
+              <!-- 键列表 -->
+              <div class="w-1/2 bg-white rounded-lg border border-slate-200 flex flex-col">
+                <div class="p-2 border-b border-slate-200 flex gap-2 items-center">
+                  <input x-model="keysMatch" @keydown.enter="scanKeys(true)" placeholder="匹配模式 如 user:*"
+                         class="flex-1 border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:border-brand-500">
+                  <select x-model="keysType" @change="scanKeys(true)" class="border border-slate-200 rounded px-1 py-1 text-sm">
+                    <option value="">全部类型</option>
+                    <option value="string">string</option>
+                    <option value="list">list</option>
+                    <option value="hash">hash</option>
+                    <option value="set">set</option>
+                    <option value="zset">zset</option>
+                    <option value="stream">stream</option>
+                  </select>
+                  <button @click="openKeyModal()" class="text-sm bg-brand-600 text-white rounded px-2 py-1 hover:bg-brand-700">+ 新键</button>
+                </div>
+                <div class="flex-1 overflow-y-auto scroll-thin">
+                  <table class="w-full text-sm">
+                    <thead class="sticky top-0 bg-slate-50 text-slate-500 text-xs">
+                      <tr><th class="text-left px-3 py-1.5 font-medium">键</th><th class="text-left px-2 py-1.5 font-medium">类型</th><th class="text-right px-2 py-1.5 font-medium">大小</th><th class="text-right px-2 py-1.5 font-medium">TTL</th></tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="k in keyRows" :key="k.key">
+                        <tr @click="loadKey(k.key)" :class="selectedKey===k.key ? 'bg-brand-50' : 'hover:bg-slate-50'" class="cursor-pointer">
+                          <td class="px-3 py-1.5 font-mono truncate max-w-[200px]" x-text="k.key" :title="k.key"></td>
+                          <td class="px-2 py-1.5"><span class="text-xs px-1.5 py-0.5 rounded" :class="typeColor(k.type)" x-text="k.type"></span></td>
+                          <td class="px-2 py-1.5 text-right text-slate-500" x-text="k.size"></td>
+                          <td class="px-2 py-1.5 text-right text-slate-500" x-text="ttlText(k.ttl)"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="keyRows.length===0"><td colspan="4" class="text-center text-slate-400 py-8 text-sm">无数据</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="p-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                  <span x-text="'共 ' + keyRows.length + ' 条'"></span>
+                  <div class="flex gap-1">
+                    <button @click="scanKeys(false, true)" :disabled="scanCursor==='0'"
+                            class="px-2 py-1 rounded border border-slate-200 disabled:opacity-40">加载更多</button>
+                    <button @click="scanKeys(true)" class="px-2 py-1 rounded border border-slate-200">重置</button>
+                  </div>
+                </div>
+              </div>
+              <!-- 键详情 -->
+              <div class="flex-1 bg-white rounded-lg border border-slate-200 flex flex-col">
+                <template x-if="!keyDetail">
+                  <div class="m-auto text-slate-400 text-sm">从左侧选择一个键查看详情</div>
+                </template>
+                <template x-if="keyDetail">
+                  <div class="flex-1 flex flex-col overflow-hidden">
+                    <div class="px-4 py-2 border-b border-slate-200 flex items-center justify-between">
+                      <div>
+                        <span class="font-mono font-semibold" x-text="keyDetail.key"></span>
+                        <span class="ml-2 text-xs px-1.5 py-0.5 rounded" :class="typeColor(keyDetail.type)" x-text="keyDetail.type"></span>
+                        <span class="ml-2 text-xs text-slate-400">大小 <span x-text="keyDetail.size"></span> · TTL <span x-text="ttlText(keyDetail.ttl)"></span></span>
+                      </div>
+                      <div class="flex gap-1 text-sm">
+                        <button @click="openTTLModal()" class="px-2 py-1 rounded border border-slate-200 hover:bg-slate-50">TTL</button>
+                        <button @click="loadKey(keyDetail.key)" class="px-2 py-1 rounded border border-slate-200 hover:bg-slate-50">刷新</button>
+                        <button @click="delKey(keyDetail.key)" class="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50">删除</button>
+                      </div>
+                    </div>
+                    <div class="flex-1 overflow-auto scroll-thin p-4">
+                      <!-- string -->
+                      <template x-if="keyDetail.type==='string'">
+                        <div>
+                          <textarea x-model="stringEdit" rows="8" class="w-full border border-slate-200 rounded p-2 font-mono text-sm focus:outline-none focus:border-brand-500"></textarea>
+                          <button @click="saveString()" class="mt-2 bg-brand-600 text-white text-sm rounded px-3 py-1 hover:bg-brand-700">保存</button>
+                        </div>
+                      </template>
+                      <!-- hash -->
+                      <template x-if="keyDetail.type==='hash'">
+                        <div>
+                          <table class="w-full text-sm">
+                            <thead class="text-slate-500 text-xs"><tr><th class="text-left py-1">字段</th><th class="text-left py-1">值</th><th class="w-10"></th></tr></thead>
+                            <tbody>
+                              <template x-for="(val, field) in keyDetail.value" :key="field">
+                                <tr class="border-t border-slate-100">
+                                  <td class="py-1 font-mono pr-2 align-top" x-text="field"></td>
+                                  <td class="py-1 font-mono break-all" x-text="val"></td>
+                                  <td class="py-1 text-right"><button @click="delMember(field, '')" class="text-red-500 hover:underline text-xs">删</button></td>
+                                </tr>
+                              </template>
+                            </tbody>
+                          </table>
+                          <div class="mt-3 flex gap-2">
+                            <input x-model="memberField" placeholder="字段" class="border border-slate-200 rounded px-2 py-1 text-sm">
+                            <input x-model="memberValue" placeholder="值" class="flex-1 border border-slate-200 rounded px-2 py-1 text-sm">
+                            <button @click="addMember()" class="bg-brand-600 text-white text-sm rounded px-3 py-1">添加</button>
+                          </div>
+                        </div>
+                      </template>
+                      <!-- list / set -->
+                      <template x-if="['list','set'].includes(keyDetail.type)">
+                        <div>
+                          <div class="flex flex-wrap gap-1 mb-3">
+                            <template x-for="(v, idx) in keyDetail.value" :key="idx">
+                              <span class="font-mono text-xs bg-slate-100 rounded px-2 py-1 flex items-center gap-1">
+                                <span x-text="v" class="break-all max-w-[300px]"></span>
+                                <button @click="delMember('', v)" class="text-red-400 hover:text-red-600">✕</button>
+                              </span>
+                            </template>
+                          </div>
+                          <div class="flex gap-2">
+                            <template x-if="keyDetail.type==='list'">
+                              <select x-model="memberDir" class="border border-slate-200 rounded px-1 py-1 text-sm">
+                                <option value="right">右插(RPush)</option><option value="left">左插(LPush)</option>
+                              </select>
+                            </template>
+                            <input x-model="memberValue" placeholder="值" class="flex-1 border border-slate-200 rounded px-2 py-1 text-sm">
+                            <button @click="addMember()" class="bg-brand-600 text-white text-sm rounded px-3 py-1">添加</button>
+                          </div>
+                        </div>
+                      </template>
+                      <!-- zset -->
+                      <template x-if="keyDetail.type==='zset'">
+                        <div>
+                          <table class="w-full text-sm">
+                            <thead class="text-slate-500 text-xs"><tr><th class="text-left py-1">成员</th><th class="text-right py-1 w-24">分数</th><th class="w-10"></th></tr></thead>
+                            <tbody>
+                              <template x-for="(m, idx) in keyDetail.value" :key="idx">
+                                <tr class="border-t border-slate-100">
+                                  <td class="py-1 font-mono break-all" x-text="m.member"></td>
+                                  <td class="py-1 text-right font-mono" x-text="m.score"></td>
+                                  <td class="py-1 text-right"><button @click="delMember('', m.member)" class="text-red-500 hover:underline text-xs">删</button></td>
+                                </tr>
+                              </template>
+                            </tbody>
+                          </table>
+                          <div class="mt-3 flex gap-2">
+                            <input x-model="memberValue" placeholder="成员" class="flex-1 border border-slate-200 rounded px-2 py-1 text-sm">
+                            <input x-model.number="memberScore" placeholder="分数" type="number" class="w-28 border border-slate-200 rounded px-2 py-1 text-sm">
+                            <button @click="addMember()" class="bg-brand-600 text-white text-sm rounded px-3 py-1">添加</button>
+                          </div>
+                        </div>
+                      </template>
+                      <!-- stream -->
+                      <template x-if="keyDetail.type==='stream'">
+                        <div class="space-y-2">
+                          <template x-for="(m, idx) in keyDetail.value" :key="idx">
+                            <div class="border border-slate-200 rounded p-2">
+                              <div class="font-mono text-xs text-brand-600" x-text="m.id"></div>
+                              <pre class="text-xs mt-1 whitespace-pre-wrap break-all" x-text="JSON.stringify(m.values, null, 2)"></pre>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Console -->
+        <div x-show="tab==='console'" class="h-full flex flex-col">
+          <template x-if="!active"><div class="text-slate-400 m-auto">请先连接 Redis。</div></template>
+          <template x-if="active">
+            <div class="flex-1 flex flex-col gap-2 overflow-hidden">
+              <div class="flex gap-2">
+                <input x-model="cmdInput" @keydown.enter="runCommand()" @keydown.up="cmdHistoryUp()" @keydown.down="cmdHistoryDown()"
+                       placeholder="输入命令,如 SET foo bar  (↑↓ 切换历史)"
+                       class="flex-1 border border-slate-200 rounded px-3 py-2 font-mono text-sm focus:outline-none focus:border-brand-500">
+                <button @click="runCommand()" class="bg-brand-600 text-white rounded px-4 py-2 text-sm hover:bg-brand-700">执行</button>
+                <button @click="cmdOutput=[]" class="bg-slate-200 rounded px-3 py-2 text-sm hover:bg-slate-300">清屏</button>
+              </div>
+              <div class="flex-1 overflow-y-auto scroll-thin bg-slate-900 rounded-lg p-3 font-mono text-sm">
+                <template x-for="(line, idx) in cmdOutput" :key="idx">
+                  <div class="mb-2">
+                    <div class="text-slate-500">&gt; <span x-text="line.cmd"></span></div>
+                    <pre class="whitespace-pre-wrap break-all" :class="line.ok ? 'text-green-300' : 'text-red-300'" x-text="line.out"></pre>
+                  </div>
+                </template>
+                <div x-show="cmdOutput.length===0" class="text-slate-500">执行结果将显示在此。危险命令(FLUSHDB/FLUSHALL 等)请谨慎。</div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Logs -->
+        <div x-show="tab==='logs'" class="h-full flex flex-col gap-3 overflow-hidden">
+          <template x-if="!active"><div class="text-slate-400 m-auto">请先连接 Redis。</div></template>
+          <template x-if="active">
+            <div class="flex-1 grid grid-cols-2 gap-3 overflow-hidden">
+              <!-- 慢日志 -->
+              <div class="bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden">
+                <div class="px-4 py-2 border-b border-slate-200 flex justify-between items-center">
+                  <span class="font-semibold text-sm">Redis 慢日志</span>
+                  <div class="flex gap-1">
+                    <button @click="loadSlowlog()" class="text-xs bg-slate-100 rounded px-2 py-1 hover:bg-slate-200">刷新</button>
+                    <button @click="resetSlowlog()" class="text-xs bg-red-50 text-red-600 rounded px-2 py-1 hover:bg-red-100">清空</button>
+                  </div>
+                </div>
+                <div class="flex-1 overflow-auto scroll-thin">
+                  <table class="w-full text-xs">
+                    <thead class="sticky top-0 bg-slate-50 text-slate-500"><tr><th class="text-left px-2 py-1">时间</th><th class="text-right px-2 py-1">耗时μs</th><th class="text-left px-2 py-1">命令</th></tr></thead>
+                    <tbody>
+                      <template x-for="s in slowlogs" :key="s.id">
+                        <tr class="border-t border-slate-100">
+                          <td class="px-2 py-1 text-slate-500 whitespace-nowrap" x-text="fmtTime(s.time)"></td>
+                          <td class="px-2 py-1 text-right font-mono" x-text="s.duration"></td>
+                          <td class="px-2 py-1 font-mono break-all" x-text="s.args.join(' ')"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="slowlogs.length===0"><td colspan="3" class="text-center text-slate-400 py-6">无慢日志</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <!-- 命令历史 -->
+              <div class="bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden">
+                <div class="px-4 py-2 border-b border-slate-200 flex justify-between items-center">
+                  <span class="font-semibold text-sm">命令历史(本工具)</span>
+                  <div class="flex gap-1">
+                    <button @click="loadHistory()" class="text-xs bg-slate-100 rounded px-2 py-1 hover:bg-slate-200">刷新</button>
+                    <button @click="clearHistory()" class="text-xs bg-red-50 text-red-600 rounded px-2 py-1 hover:bg-red-100">清空</button>
+                  </div>
+                </div>
+                <div class="flex-1 overflow-auto scroll-thin">
+                  <table class="w-full text-xs">
+                    <thead class="sticky top-0 bg-slate-50 text-slate-500"><tr><th class="text-left px-2 py-1">时间</th><th class="text-left px-2 py-1">连接</th><th class="text-left px-2 py-1">命令</th></tr></thead>
+                    <tbody>
+                      <template x-for="h in history" :key="h.id">
+                        <tr class="border-t border-slate-100">
+                          <td class="px-2 py-1 text-slate-500 whitespace-nowrap" x-text="fmtTime(h.createdAt)"></td>
+                          <td class="px-2 py-1 text-slate-500" x-text="h.connName"></td>
+                          <td class="px-2 py-1 font-mono break-all"><button @click="rerun(h.command)" class="text-brand-600 hover:underline" x-text="h.command"></button></td>
+                        </tr>
+                      </template>
+                      <tr x-show="history.length===0"><td colspan="3" class="text-center text-slate-400 py-6">无历史</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+      </main>
+    </div>
+
+    <!-- Toast -->
+    <div x-show="toast.show" x-transition class="fixed bottom-4 right-4 px-4 py-2 rounded shadow-lg text-sm text-white"
+         :class="toast.ok ? 'bg-green-600' : 'bg-red-500'" x-text="toast.msg"></div>
+
+    <!-- 连接编辑弹窗 -->
+    <div x-show="connModal.show" x-transition.opacity class="fixed inset-0 bg-black/30 flex items-center justify-center z-50" @click.self="connModal.show=false">
+      <div class="bg-white rounded-lg w-96 p-5">
+        <h3 class="font-semibold mb-4" x-text="connModal.editing ? '编辑连接' : '新建连接'"></h3>
+        <div class="space-y-3 text-sm">
+          <div><label class="block text-slate-500 mb-1">名称</label><input x-model="connModal.form.name" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+          <div><label class="block text-slate-500 mb-1">地址 host:port</label><input x-model="connModal.form.addr" placeholder="127.0.0.1:6379" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-slate-500 mb-1">用户名(可选)</label><input x-model="connModal.form.username" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+            <div><label class="block text-slate-500 mb-1">密码</label><input type="password" x-model="connModal.form.password" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-slate-500 mb-1">DB</label><input type="number" x-model.number="connModal.form.db" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+            <div class="flex items-end pb-2"><label class="flex items-center gap-2"><input type="checkbox" x-model="connModal.form.tls"> TLS</label></div>
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 mt-5">
+          <button @click="connModal.show=false" class="px-3 py-1.5 text-sm rounded bg-slate-100 hover:bg-slate-200">取消</button>
+          <button @click="saveConn()" class="px-3 py-1.5 text-sm rounded bg-brand-600 text-white hover:bg-brand-700">保存并测试</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新键弹窗 -->
+    <div x-show="keyModal.show" x-transition.opacity class="fixed inset-0 bg-black/30 flex items-center justify-center z-50" @click.self="keyModal.show=false">
+      <div class="bg-white rounded-lg w-[28rem] p-5">
+        <h3 class="font-semibold mb-4">新建键</h3>
+        <div class="space-y-3 text-sm">
+          <div><label class="block text-slate-500 mb-1">键名</label><input x-model="keyModal.form.key" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-slate-500 mb-1">类型</label>
+              <select x-model="keyModal.form.type" class="w-full border border-slate-200 rounded px-2 py-1.5">
+                <option value="string">string</option><option value="list">list</option><option value="hash">hash</option><option value="set">set</option><option value="zset">zset</option>
+              </select>
+            </div>
+            <div><label class="block text-slate-500 mb-1">TTL(秒,0 不过期)</label><input type="number" x-model.number="keyModal.form.ttl" class="w-full border border-slate-200 rounded px-2 py-1.5"></div>
+          </div>
+          <div><label class="block text-slate-500 mb-1">值 <span class="text-xs" x-text="valueHint(keyModal.form.type)"></span></label><textarea x-model="keyModal.form.valueRaw" rows="4" class="w-full border border-slate-200 rounded px-2 py-1.5 font-mono text-xs" placeholder="string: 文本 / list,set: 一行一个 / hash: key=val 一行一个 / zset: member|score 一行一个"></textarea></div>
+        </div>
+        <div class="flex justify-end gap-2 mt-5">
+          <button @click="keyModal.show=false" class="px-3 py-1.5 text-sm rounded bg-slate-100 hover:bg-slate-200">取消</button>
+          <button @click="createKey()" class="px-3 py-1.5 text-sm rounded bg-brand-600 text-white hover:bg-brand-700">创建</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TTL 弹窗 -->
+    <div x-show="ttlModal.show" x-transition.opacity class="fixed inset-0 bg-black/30 flex items-center justify-center z-50" @click.self="ttlModal.show=false">
+      <div class="bg-white rounded-lg w-80 p-5">
+        <h3 class="font-semibold mb-4">设置 TTL</h3>
+        <div class="text-sm">
+          <p class="text-slate-500 mb-2">键:<span class="font-mono" x-text="keyDetail && keyDetail.key"></span></p>
+          <input type="number" x-model.number="ttlModal.ttl" placeholder="秒,0 或负数取消过期" class="w-full border border-slate-200 rounded px-2 py-1.5">
+        </div>
+        <div class="flex justify-end gap-2 mt-5">
+          <button @click="ttlModal.show=false" class="px-3 py-1.5 text-sm rounded bg-slate-100 hover:bg-slate-200">取消</button>
+          <button @click="saveTTL()" class="px-3 py-1.5 text-sm rounded bg-brand-600 text-white hover:bg-brand-700">保存</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
